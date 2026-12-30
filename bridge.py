@@ -181,3 +181,79 @@ def write_connect_card(channels, host, path=None, token=""):
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def vscode_config(channel: dict, host: str, project_path: str = "",
+                  token: str = "") -> dict:
+    """VS Code .vscode/mcp.json format (servers + type http)."""
+    entry = {"type": "http", "url": f"http://{host}:{channel['proxy_port']}/stream"}
+    headers = {}
+    if project_path:
+        headers["IJ_MCP_SERVER_PROJECT_PATH"] = project_path
+    if token:
+        headers[TOKEN_HEADER] = token
+    if headers:
+        entry["headers"] = headers
+    return {"servers": {channel.get("product", "ide").lower(): entry}}
+
+
+def reset_token(path: Path | None = None) -> str:
+    path = path or Path(__file__).resolve().parent / ".bridge-token"
+    token = secrets.token_urlsafe(24)
+    path.write_text(token + "\n", encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return token
+
+
+def manual_channels_path() -> Path:
+    return Path(__file__).resolve().parent / "manual-channels.json"
+
+
+def load_manual_channels(path: Path | None = None) -> list[dict]:
+    path = path or manual_channels_path()
+    if not path.is_file():
+        return []
+    try:
+        items = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    channels = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            channels.append({"product": str(item["name"]), "version": "手动",
+                             "ide_port": int(item["port"]),
+                             "brave_mode": False, "manual": True})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return channels
+
+
+def add_manual_channel(name: str, port: int, path: Path | None = None) -> list[dict]:
+    path = path or manual_channels_path()
+    items = []
+    if path.is_file():
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            items = []
+    items = [i for i in items if i.get("name") != name]
+    items.append({"name": name, "port": int(port)})
+    path.write_text(json.dumps(items, ensure_ascii=False, indent=2),
+                    encoding="utf-8")
+    return load_manual_channels(path)
+
+
+def load_whitelist(path: Path | None = None) -> list[str]:
+    path = path or Path(__file__).resolve().parent / "whitelist.txt"
+    if not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def save_whitelist(ips: list[str], path: Path | None = None) -> None:
+    path = path or Path(__file__).resolve().parent / "whitelist.txt"
+    path.write_text("\n".join(ips) + ("\n" if ips else ""), encoding="utf-8")

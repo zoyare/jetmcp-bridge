@@ -72,3 +72,27 @@ def test_instance_lock_single():
     assert first is not None
     assert gui.acquire_instance_lock(port=64599) is None
     first.close()
+
+
+def test_vscode_config():
+    from bridge import vscode_config
+    config = vscode_config({"product": "PyCharm", "proxy_port": 64463},
+                           "100.1.2.3", token="t")
+    assert config["servers"]["pycharm"]["type"] == "http"
+    assert config["servers"]["pycharm"]["headers"]["X-Bridge-Token"] == "t"
+
+
+def test_manual_channel_roundtrip(tmp_path):
+    from bridge import add_manual_channel, load_manual_channels
+    path = tmp_path / "manual.json"
+    add_manual_channel("VSCode", 6010, path)
+    channels = load_manual_channels(path)
+    assert channels[0]["product"] == "VSCode"
+    assert channels[0]["ide_port"] == 6010
+
+
+def test_whitelist_roundtrip(tmp_path):
+    from bridge import load_whitelist, save_whitelist
+    path = tmp_path / "whitelist.txt"
+    save_whitelist(["100.1.2.3"], path)
+    assert load_whitelist(path) == ["100.1.2.3"]

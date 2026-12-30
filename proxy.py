@@ -11,11 +11,21 @@ HOP_HEADERS = {"host", "connection", "keep-alive", "proxy-connection",
                "x-forwarded-proto", "forwarded"}
 
 
-def _make_handler(target_port, token=""):
+def _make_handler(target_port, token="", whitelist=None, on_request=None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def _forward(self):
+            client_ip = self.client_address[0]
+            if whitelist and client_ip not in whitelist:
+                if on_request:
+                    on_request(client_ip, self.command, self.path, 403)
+                payload = b"forbidden: source IP not in whitelist"
+                self.send_response(403)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             if token and self.headers.get("X-Bridge-Token") != token:
                 payload = b"unauthorized: missing or wrong X-Bridge-Token"
                 self.send_response(401)
@@ -48,6 +58,8 @@ def _make_handler(target_port, token=""):
                     self.send_header(key, value)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
+            if on_request:
+                on_request(client_ip, self.command, self.path, resp.status)
             if self.command != "HEAD":
                 self.wfile.write(data)
 
@@ -78,10 +90,12 @@ class PortInUseError(OSError):
 class ProxyChannels:
     """One listen socket per IDE channel; start/stop as a group."""
 
-    def __init__(self, host, channels, token=""):
+    def __init__(self, host, channels, token="", whitelist=None, on_request=None):
         self.host = host
         self.channels = channels
         self.token = token
+        self.whitelist = whitelist or []
+        self.on_request = on_request
         self.servers = []
         self.running = False
 
@@ -90,7 +104,7 @@ class ProxyChannels:
             for ch in self.channels:
                 try:
                     server = _ExclusiveServer((self.host, ch["proxy_port"]),
-                                              _make_handler(ch["ide_port"], self.token))
+                                              _make_handler(ch["ide_port"], self.token, self.whitelist, self.on_request))
                 except OSError as e:
                     raise PortInUseError(
                         f"端口 {ch['proxy_port']} 已被占用，可能已有 JetMCP Bridge "

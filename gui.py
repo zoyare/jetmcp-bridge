@@ -9,6 +9,8 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 try:
@@ -17,8 +19,10 @@ except ImportError:  # pragma: no cover
     print("缺少 customtkinter，请先运行: pip install customtkinter")
     raise SystemExit(1)
 
-from bridge import (channel_map, client_config, detect_ides,
-                    load_or_create_token, tailscale_ip, write_connect_card)
+from bridge import (add_manual_channel, channel_map, client_config,
+                    detect_ides, load_manual_channels, load_or_create_token,
+                    load_whitelist, reset_token, save_whitelist,
+                    tailscale_ip, vscode_config, write_connect_card)
 from proxy import ProxyChannels
 
 ctk.set_appearance_mode("dark")
@@ -75,6 +79,9 @@ class IdeCard(ctk.CTkFrame):
             text=f"IDE 端口 {channel['ide_port']}  →  代理端口 {channel['proxy_port']}",
             text_color=MUTED, font=ctk.CTkFont(FONT, 12), anchor="w").pack(fill="x")
 
+        self.health = ctk.CTkLabel(self, text="●", text_color=MUTED,
+                                   font=ctk.CTkFont(FONT, 14))
+        self.health.pack(side="right", padx=(0, 4))
         brave = channel["brave_mode"]
         pill = ctk.CTkLabel(
             self, text="Brave 开" if brave else "Brave 关", corner_radius=10,
@@ -88,6 +95,9 @@ class IdeCard(ctk.CTkFrame):
         for child in middle.winfo_children():
             child.bind("<Button-1>", lambda _e: self.on_select(self))
 
+    def set_health(self, alive):
+        self.health.configure(text_color=GREEN if alive else RED)
+
     def set_selected(self, selected):
         self.selected = selected
         self.configure(border_color=ACCENT if selected else BORDER,
@@ -98,8 +108,8 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("JetMCP Bridge")
-        self.geometry("680x560")
-        self.minsize(600, 520)
+        self.geometry("700x720")
+        self.minsize(620, 640)
         self.configure(fg_color=BG)
         self.proxy = None
         self.channels = []
@@ -110,6 +120,9 @@ class App(ctk.CTk):
         self._build()
         self.refresh()
         self.after(300, self.auto_start)
+        threading.Thread(target=self._probe_loop, daemon=True).start()
+        self.protocol("WM_DELETE_WINDOW", self._minimize_to_tray)
+        self._tray_icon = None
 
     def _build(self):
         # Gradient banner
@@ -178,6 +191,41 @@ class App(ctk.CTk):
                       font=ctk.CTkFont(FONT, 13), command=self.refresh,
                       ).pack(side="right")
 
+        settings = ctk.CTkFrame(self, fg_color="transparent")
+        settings.pack(fill="x", padx=28, pady=(8, 2))
+        self.autostart_var = ctk.BooleanVar(value=self._autostart_enabled())
+        ctk.CTkSwitch(settings, text="开机自启", variable=self.autostart_var,
+                      command=self._toggle_autostart, progress_color=ACCENT,
+                      font=ctk.CTkFont(FONT, 12)).pack(side="left")
+        self.theme_var = ctk.BooleanVar(value=True)
+        ctk.CTkSwitch(settings, text="深色主题", variable=self.theme_var,
+                      command=self._toggle_theme, progress_color=ACCENT,
+                      font=ctk.CTkFont(FONT, 12)).pack(side="left", padx=16)
+        ctk.CTkButton(settings, text="重置令牌", width=96, height=32,
+                      corner_radius=10, fg_color=CARD, hover_color=CARD_HOVER,
+                      text_color=AMBER, border_width=1, border_color=BORDER,
+                      font=ctk.CTkFont(FONT, 12),
+                      command=self._reset_token).pack(side="left")
+        ctk.CTkButton(settings, text="手动添加通道", width=120, height=32,
+                      corner_radius=10, fg_color=CARD, hover_color=CARD_HOVER,
+                      text_color=TEXT, border_width=1, border_color=BORDER,
+                      font=ctk.CTkFont(FONT, 12),
+                      command=self._add_manual).pack(side="left", padx=10)
+        self.format_var = ctk.StringVar(value="通用 MCP")
+        ctk.CTkOptionMenu(settings, values=["通用 MCP", "VS Code"],
+                          variable=self.format_var, width=110, height=32,
+                          corner_radius=10, fg_color=CARD,
+                          button_color=CARD_HOVER, text_color=TEXT,
+                          font=ctk.CTkFont(FONT, 12)).pack(side="right")
+
+        self.log_box = ctk.CTkTextbox(self, height=86, corner_radius=12,
+                                      fg_color=CARD, text_color=MUTED,
+                                      border_width=1, border_color=BORDER,
+                                      font=ctk.CTkFont("Consolas", 11))
+        self.log_box.pack(fill="x", padx=28, pady=(8, 4))
+        self.log_box.insert("end", "请求日志（最近连接会显示在这里）\n")
+        self.log_box.configure(state="disabled")
+
         self.status = ctk.CTkLabel(self, text="状态：准备就绪", text_color=MUTED,
                                    font=ctk.CTkFont(FONT, 12), anchor="w")
         self.status.pack(fill="x", padx=28, pady=(2, 6))
@@ -198,7 +246,7 @@ class App(ctk.CTk):
         self.host = tailscale_ip()
         self.host_label.configure(
             text=f"Tailscale IP: {self.host or '未检测到（请先连接 Tailscale）'}")
-        self.channels = channel_map(detect_ides())
+        self.channels = channel_map(detect_ides() + load_manual_channels())
         for card in self.cards:
             card.destroy()
         self.cards = []
@@ -238,7 +286,9 @@ class App(ctk.CTk):
         if not self.channels:
             self._warn("未检测到启用 MCP 的 IDE。")
             return
-        self.proxy = ProxyChannels(self.host, self.channels, token=self.token)
+        self.proxy = ProxyChannels(self.host, self.channels, token=self.token,
+                                   whitelist=load_whitelist(),
+                                   on_request=self._log_request)
         try:
             self.proxy.start()
         except OSError as e:
@@ -250,6 +300,138 @@ class App(ctk.CTk):
         ports = ", ".join(str(c["proxy_port"]) for c in self.channels)
         self.status.configure(text=f"状态：运行中（代理端口 {ports}）")
         self._set_state("运行中", GREEN)
+
+    def _log_request(self, ip, method, path, status):
+        line = f"{time.strftime('%H:%M:%S')}  {ip}  {method} {path}  -> {status}\n"
+        self.after(0, lambda: self._append_log(line))
+
+    def _append_log(self, line):
+        self.log_box.configure(state="normal")
+        self.log_box.insert("end", line)
+        lines = int(self.log_box.index("end-1c").split(".")[0])
+        if lines > 60:
+            self.log_box.delete("2.0", f"{lines - 58}.0")
+        self.log_box.see("end")
+        self.log_box.configure(state="disabled")
+
+    def _probe_loop(self):
+        while True:
+            for card in list(self.cards):
+                alive = False
+                try:
+                    with socket.create_connection(
+                            ("127.0.0.1", card.channel["ide_port"]), timeout=1.5):
+                        alive = True
+                except OSError:
+                    alive = False
+                self.after(0, lambda c=card, a=alive: c.set_health(a))
+            time.sleep(5)
+
+    def _autostart_enabled(self):
+        if sys.platform != "win32":
+            return False
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                winreg.QueryValueEx(key, "JetMCPBridge")
+            return True
+        except OSError:
+            return False
+
+    def _toggle_autostart(self):
+        if sys.platform != "win32":
+            self._warn("开机自启目前仅支持 Windows。")
+            return
+        import winreg
+        command = f'"{sys.executable}" "{Path(__file__).resolve()}"'
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Run",
+                            0, winreg.KEY_SET_VALUE) as key:
+            if self.autostart_var.get():
+                winreg.SetValueEx(key, "JetMCPBridge", 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    winreg.DeleteValue(key, "JetMCPBridge")
+                except OSError:
+                    pass
+        self.status.configure(
+            text="状态：开机自启已" + ("开启" if self.autostart_var.get() else "关闭"))
+
+    def _toggle_theme(self):
+        ctk.set_appearance_mode("dark" if self.theme_var.get() else "light")
+
+    def _reset_token(self):
+        self.token = reset_token()
+        if self.host and self.channels:
+            write_connect_card(self.channels, self.host, token=self.token)
+        self._warn("令牌已重置，旧令牌立即失效。\n"
+                   "请重启代理，并把新连接卡重新发给 AI 客户端。")
+
+    def _add_manual(self):
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("手动添加通道")
+        dialog.geometry("400x260")
+        dialog.configure(fg_color=BG)
+        dialog.transient(self)
+        dialog.grab_set()
+        ctk.CTkLabel(dialog, text="给其他 IDE/工具添加 MCP 通道",
+                     text_color=TEXT, font=ctk.CTkFont(FONT, 14, "bold"),
+                     ).pack(pady=(20, 12))
+        name_entry = ctk.CTkEntry(dialog, placeholder_text="名称（如 VSCode）",
+                                  width=300, height=40, corner_radius=10)
+        name_entry.pack(pady=6)
+        port_entry = ctk.CTkEntry(dialog, placeholder_text="本机 MCP 端口（如 6010）",
+                                  width=300, height=40, corner_radius=10)
+        port_entry.pack(pady=6)
+
+        def confirm():
+            try:
+                port = int(port_entry.get().strip())
+            except ValueError:
+                return
+            name = name_entry.get().strip() or f"Manual{port}"
+            add_manual_channel(name, port)
+            dialog.destroy()
+            self.refresh()
+            self.status.configure(text=f"状态：已添加通道 {name}（端口 {port}），重启代理生效")
+
+        ctk.CTkButton(dialog, text="添加", width=120, height=40, corner_radius=10,
+                      fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                      text_color="#04211c", font=ctk.CTkFont(FONT, 13, "bold"),
+                      command=confirm).pack(pady=14)
+
+    def _minimize_to_tray(self):
+        """Close button minimizes to system tray when pystray is available."""
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+        except ImportError:
+            self.destroy()
+            return
+        self.withdraw()
+        if self._tray_icon:
+            return
+        image = Image.new("RGB", (64, 64), (11, 18, 32))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((10, 10, 54, 54), fill=(20, 184, 166))
+        draw.text((24, 22), "J", fill=(4, 33, 28))
+
+        def show(icon, _item):
+            icon.stop()
+            self._tray_icon = None
+            self.after(0, self.deiconify)
+
+        def quit_app(icon, _item):
+            icon.stop()
+            self.after(0, self.destroy)
+
+        self._tray_icon = pystray.Icon(
+            "JetMCPBridge", image, "JetMCP Bridge",
+            menu=pystray.Menu(
+                pystray.MenuItem("显示窗口", show, default=True),
+                pystray.MenuItem("退出", quit_app)))
+        threading.Thread(target=self._tray_icon.run, daemon=True).start()
 
     def _warn(self, message):
         dialog = ctk.CTkToplevel(self)
@@ -281,8 +463,12 @@ class App(ctk.CTk):
         if not self.selected_card:
             self._warn("先选中一个 IDE 卡片。")
             return
-        config = client_config(self.selected_card.channel,
-                               self.host or "<tailscale-ip>", token=self.token)
+        if self.format_var.get() == "VS Code":
+            config = vscode_config(self.selected_card.channel,
+                                   self.host or "<tailscale-ip>", token=self.token)
+        else:
+            config = client_config(self.selected_card.channel,
+                                   self.host or "<tailscale-ip>", token=self.token)
         self.clipboard_clear()
         self.clipboard_append(json.dumps(config, indent=2))
         self.status.configure(text="状态：客户端配置已复制到剪贴板")
