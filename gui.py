@@ -43,13 +43,24 @@ FONT = "Microsoft YaHei UI"
 
 
 def acquire_instance_lock(port=64499):
-    """Single GUI instance: second launch exits quietly (returns None)."""
+    """Single GUI instance.
+
+    First launch binds the lock port and listens for "show" signals.
+    A second launch (e.g. double-clicking the desktop icon while the
+    app sits in the tray) sends that signal and exits, so the running
+    window reappears instead of nothing happening.
+    """
     sock = socket.socket()
     try:
         sock.bind(("127.0.0.1", port))
-        sock.listen(1)
+        sock.listen(5)
         return sock
     except OSError:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=2) as conn:
+                conn.sendall(b"show")
+        except OSError:
+            pass
         return None
 
 
@@ -123,6 +134,8 @@ class App(ctk.CTk):
         threading.Thread(target=self._probe_loop, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._minimize_to_tray)
         self._tray_icon = None
+        if _instance_lock is not None:
+            threading.Thread(target=self._listen_show_signal, daemon=True).start()
 
     def _build(self):
         # Gradient banner
@@ -401,6 +414,25 @@ class App(ctk.CTk):
                       text_color="#04211c", font=ctk.CTkFont(FONT, 13, "bold"),
                       command=confirm).pack(pady=14)
 
+    def _listen_show_signal(self):
+        while True:
+            try:
+                conn, _ = _instance_lock.accept()
+            except OSError:
+                return
+            with conn:
+                data = conn.recv(16)
+            if data == b"show":
+                self.after(0, self._show_window)
+
+    def _show_window(self):
+        if self._tray_icon:
+            self._tray_icon.stop()
+            self._tray_icon = None
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+
     def _minimize_to_tray(self):
         """Close button minimizes to system tray when pystray is available."""
         try:
@@ -474,9 +506,11 @@ class App(ctk.CTk):
         self.status.configure(text="状态：客户端配置已复制到剪贴板")
 
 
+_instance_lock = None
+
 if __name__ == "__main__":
-    _lock = acquire_instance_lock()
-    if _lock is None:
-        print("JetMCP Bridge 已在运行，重复启动已忽略。")
+    _instance_lock = acquire_instance_lock()
+    if _instance_lock is None:
+        print("JetMCP Bridge 已在运行，已通知其显示窗口。")
         sys.exit(0)
     App().mainloop()
