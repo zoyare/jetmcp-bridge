@@ -112,15 +112,34 @@ class App(ctk.CTk):
         self.after(300, self.auto_start)
 
     def _build(self):
+        # Gradient banner
+        banner = ctk.CTkCanvas(self, height=118, bg=BG, highlightthickness=0)
+        banner.pack(fill="x")
+        def draw_gradient(event=None):
+            banner.delete("grad")
+            width = banner.winfo_width() or 680
+            steps = 60
+            for i in range(steps):
+                ratio = i / steps
+                r = int(0x0b + (0x13 - 0x0b) * ratio)
+                g = int(0x3b + (0x4e - 0x3b) * ratio)
+                b = int(0x39 + (0x4a - 0x39) * ratio)
+                banner.create_rectangle(
+                    width * i / steps, 0, width * (i + 1) / steps + 1, 118,
+                    fill=f"#{r:02x}{g:02x}{b:02x}", outline="", tags="grad")
+            banner.create_text(30, 40, anchor="w", text="◆  JetMCP Bridge",
+                               fill=TEXT, font=(FONT, 24, "bold"), tags="grad")
+            banner.create_text(
+                30, 76, anchor="w",
+                text="一键把 JetBrains IDE 的 MCP 安全暴露给远程 AI 客户端",
+                fill="#a7f3d0", font=(FONT, 12), tags="grad")
+            banner.create_text(width - 28, 40, anchor="e", text="v0.2",
+                               fill="#5eead4", font=(FONT, 12, "bold"),
+                               tags="grad")
+        banner.bind("<Configure>", draw_gradient)
+
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=28, pady=(26, 2))
-        ctk.CTkLabel(header, text="◆", text_color=ACCENT,
-                     font=ctk.CTkFont(FONT, 26)).pack(side="left")
-        ctk.CTkLabel(header, text=" JetMCP Bridge", text_color=TEXT,
-                     font=ctk.CTkFont(FONT, 26, "bold")).pack(side="left")
-        ctk.CTkLabel(self, text="一键把 JetBrains IDE 的 MCP 安全暴露给远程 AI 客户端",
-                     text_color=MUTED, font=ctk.CTkFont(FONT, 13),
-                     anchor="w").pack(fill="x", padx=28)
+        header.pack(fill="x", padx=28, pady=(2, 2))
 
         status = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14,
                               border_width=1, border_color=BORDER)
@@ -145,25 +164,28 @@ class App(ctk.CTk):
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", padx=28, pady=(14, 6))
         self.toggle_btn = ctk.CTkButton(
-            bar, text="启动代理", width=130, height=42, corner_radius=12,
+            bar, text="▶  启动代理", width=130, height=42, corner_radius=12,
             fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#04211c",
             font=ctk.CTkFont(FONT, 14, "bold"), command=self.toggle_proxy)
         self.toggle_btn.pack(side="left")
-        for text, cmd in [("复制客户端配置", self.copy_config),
-                          ("打开连接卡", self.open_card)]:
+        for text, cmd in [("⧉  复制客户端配置", self.copy_config),
+                          ("↗  打开连接卡", self.open_card)]:
             ctk.CTkButton(bar, text=text, width=130, height=42, corner_radius=12,
                           fg_color=CARD, hover_color=CARD_HOVER, text_color=TEXT,
                           border_width=1, border_color=BORDER,
                           font=ctk.CTkFont(FONT, 13), command=cmd,
                           ).pack(side="left", padx=(10, 0))
-        ctk.CTkButton(bar, text="重新检测", width=100, height=42, corner_radius=12,
+        ctk.CTkButton(bar, text="↻  重新检测", width=100, height=42, corner_radius=12,
                       fg_color="transparent", hover_color=CARD, text_color=MUTED,
                       font=ctk.CTkFont(FONT, 13), command=self.refresh,
                       ).pack(side="right")
 
         self.status = ctk.CTkLabel(self, text="状态：准备就绪", text_color=MUTED,
                                    font=ctk.CTkFont(FONT, 12), anchor="w")
-        self.status.pack(fill="x", padx=28, pady=(2, 20))
+        self.status.pack(fill="x", padx=28, pady=(2, 6))
+        ctk.CTkLabel(self, text="JetMCP Bridge · MIT 开源 · github.com/zoyare/jetmcp-bridge",
+                     text_color="#475569", font=ctk.CTkFont(FONT, 10),
+                     anchor="center").pack(fill="x", pady=(0, 14))
 
     def _set_state(self, text, color):
         self.state_label.configure(text=text, text_color=color)
@@ -208,7 +230,7 @@ class App(ctk.CTk):
         if self.proxy and self.proxy.running:
             self.proxy.stop()
             self.proxy = None
-            self.toggle_btn.configure(text="启动代理")
+            self.toggle_btn.configure(text="▶  启动代理")
             self.status.configure(text="状态：已停止")
             self._set_state("已停止", AMBER)
             return
@@ -226,7 +248,7 @@ class App(ctk.CTk):
             self.proxy = None
             self._set_state("启动失败", RED)
             return
-        self.toggle_btn.configure(text="停止代理")
+        self.toggle_btn.configure(text="■  停止代理")
         ports = ", ".join(str(c["proxy_port"]) for c in self.channels)
         self.status.configure(text=f"状态：运行中（代理端口 {ports}）")
         self._set_state("运行中", GREEN)
