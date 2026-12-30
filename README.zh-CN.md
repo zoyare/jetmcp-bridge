@@ -24,3 +24,5 @@ JetBrains IDE（2025.2+）自带 MCP 服务器，但只接受本机请求（远�
 - Brave 模式开启时终端命令免确认，界面会醒目标记
 
 MIT 许可证。
+
+完整教程：[USAGE.zh-CN.md](USAGE.zh-CN.md) · [English guide](USAGE.md)

@@ -44,3 +44,5 @@ python gui.py                        # desktop window
 
 Windows / macOS / Linux config directories are all supported.
 MIT licensed.
+
+Full guide: [USAGE.md](USAGE.md) · [中文教程](USAGE.zh-CN.md)
