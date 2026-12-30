@@ -56,3 +56,20 @@ Repeat launches are ignored (single instance).
   do not share it publicly
 - Never expose the proxy through a public tunnel
 - Brave Mode lets the AI run commands unconfirmed; trusted clients only
+
+## Use with any AI (not just Muse)
+
+MCP is an open protocol. Any MCP-capable AI client — Claude Code, Cursor,
+Codex, Windsurf, ... — can drive your IDE through the bridge.
+Four steps, nothing to fill in by hand:
+
+1. **Install Tailscale** on the computer and the AI client's device,
+   log in with the same account
+2. **Enable IDE MCP**: Settings | AI | MCP Server (JetBrains 2025.2+)
+3. **Launch the bridge**: it auto-detects your Tailscale IP, IDEs and
+   ports, and generates a token plus `connect-card.md`
+4. **Paste the config**: put the JSON from the connect card into the AI
+   client's MCP settings and restart it
+
+Note: pure cloud web AIs are outside your Tailscale private network and
+cannot connect — that is the security boundary, not a bug.
