@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+.bridge-token
+connect-card.md
+dist/
+build/
+*.spec
