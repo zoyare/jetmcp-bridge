@@ -1,31 +1,40 @@
-"""JetMCP Bridge desktop window (Tkinter, stdlib only).
+"""JetMCP Bridge desktop window (CustomTkinter).
 
 Auto-detects JetBrains IDEs, auto-starts token-protected proxy channels,
 writes connect-card.md, and copies ready-to-paste client configs.
+Falls back to a clear install hint if customtkinter is missing.
 """
 import json
 import os
 import socket
 import subprocess
 import sys
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+
+try:
+    import customtkinter as ctk
+except ImportError:  # pragma: no cover
+    print("缺少 customtkinter，请先运行: pip install customtkinter")
+    raise SystemExit(1)
 
 from bridge import (channel_map, client_config, detect_ides,
                     load_or_create_token, tailscale_ip, write_connect_card)
 from proxy import ProxyChannels
 
-# Palette (dark slate + teal accent)
-BG = "#0f172a"
-CARD = "#1e293b"
-CARD_BORDER = "#334155"
-TEXT = "#e2e8f0"
-MUTED = "#94a3b8"
-ACCENT = "#2dd4bf"
-ACCENT_DARK = "#0d9488"
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("green")
+
+BG = "#0b1220"
+CARD = "#151f32"
+CARD_HOVER = "#1b2942"
+BORDER = "#24344f"
+TEXT = "#e6edf7"
+MUTED = "#8fa3bf"
+ACCENT = "#14b8a6"
+ACCENT_HOVER = "#2dd4bf"
 GREEN = "#4ade80"
 AMBER = "#fbbf24"
+RED = "#f87171"
 FONT = "Microsoft YaHei UI"
 
 
@@ -40,112 +49,151 @@ def acquire_instance_lock(port=64499):
         return None
 
 
-class App(tk.Tk):
+class IdeCard(ctk.CTkFrame):
+    """One IDE channel as a selectable rounded card."""
+
+    def __init__(self, master, channel, on_select):
+        super().__init__(master, fg_color=CARD, corner_radius=14,
+                         border_width=1, border_color=BORDER)
+        self.channel = channel
+        self.on_select = on_select
+        self.selected = False
+
+        badge = ctk.CTkLabel(self, text=channel["product"][:2].upper(), width=46,
+                             height=46, corner_radius=12, fg_color="#134e4a",
+                             text_color=ACCENT_HOVER,
+                             font=ctk.CTkFont(FONT, 15, "bold"))
+        badge.pack(side="left", padx=(16, 12), pady=14)
+
+        middle = ctk.CTkFrame(self, fg_color="transparent")
+        middle.pack(side="left", fill="x", expand=True, pady=10)
+        ctk.CTkLabel(middle, text=f"{channel['product']} {channel['version']}",
+                     text_color=TEXT, font=ctk.CTkFont(FONT, 15, "bold"),
+                     anchor="w").pack(fill="x")
+        ctk.CTkLabel(
+            middle,
+            text=f"IDE 端口 {channel['ide_port']}  →  代理端口 {channel['proxy_port']}",
+            text_color=MUTED, font=ctk.CTkFont(FONT, 12), anchor="w").pack(fill="x")
+
+        brave = channel["brave_mode"]
+        pill = ctk.CTkLabel(
+            self, text="Brave 开" if brave else "Brave 关", corner_radius=10,
+            fg_color="#451a03" if brave else "#1e293b",
+            text_color=AMBER if brave else MUTED,
+            font=ctk.CTkFont(FONT, 11, "bold"), padx=10, pady=4)
+        pill.pack(side="right", padx=16)
+
+        for widget in (self, badge, middle, pill):
+            widget.bind("<Button-1>", lambda _e: self.on_select(self))
+        for child in middle.winfo_children():
+            child.bind("<Button-1>", lambda _e: self.on_select(self))
+
+    def set_selected(self, selected):
+        self.selected = selected
+        self.configure(border_color=ACCENT if selected else BORDER,
+                       fg_color=CARD_HOVER if selected else CARD)
+
+
+class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("JetMCP Bridge")
-        self.geometry("640x520")
-        self.minsize(560, 440)
-        self.configure(bg=BG)
+        self.geometry("680x600")
+        self.minsize(600, 500)
+        self.configure(fg_color=BG)
         self.proxy = None
         self.channels = []
+        self.cards = []
+        self.selected_card = None
         self.host = ""
         self.token = load_or_create_token()
-        self._style()
         self._build()
         self.refresh()
         self.after(300, self.auto_start)
 
-    def _style(self):
-        style = ttk.Style(self)
-        style.theme_use("clam")
-        style.configure(".", background=BG, foreground=TEXT, font=(FONT, 10))
-        style.configure("TLabel", background=BG, foreground=TEXT)
-        style.configure("Muted.TLabel", foreground=MUTED, font=(FONT, 9))
-        style.configure("Title.TLabel", font=(FONT, 20, "bold"), foreground=TEXT)
-        style.configure("Sub.TLabel", foreground=MUTED, font=(FONT, 10))
-        style.configure("Card.TFrame", background=CARD, relief="flat")
-        style.configure("Treeview", background=CARD, fieldbackground=CARD,
-                        foreground=TEXT, rowheight=34, borderwidth=0,
-                        font=(FONT, 10))
-        style.configure("Treeview.Heading", background=CARD, foreground=MUTED,
-                        font=(FONT, 9, "bold"), relief="flat", padding=8)
-        style.map("Treeview", background=[("selected", "#134e4a")],
-                  foreground=[("selected", TEXT)])
-        style.configure("Accent.TButton", background=ACCENT_DARK,
-                        foreground="white", font=(FONT, 10, "bold"),
-                        padding=(16, 8), borderwidth=0)
-        style.map("Accent.TButton", background=[("active", ACCENT)])
-        style.configure("Ghost.TButton", background=CARD, foreground=TEXT,
-                        font=(FONT, 10), padding=(14, 8), borderwidth=0)
-        style.map("Ghost.TButton", background=[("active", CARD_BORDER)])
-
     def _build(self):
-        header = ttk.Frame(self)
-        header.pack(fill="x", padx=24, pady=(22, 4))
-        tk.Label(header, text="◆", fg=ACCENT, bg=BG,
-                 font=(FONT, 20)).pack(side="left")
-        ttk.Label(header, text=" JetMCP Bridge", style="Title.TLabel").pack(side="left")
-        ttk.Label(self, text="一键把 JetBrains IDE 的 MCP 安全暴露给远程 AI 客户端",
-                  style="Sub.TLabel").pack(anchor="w", padx=24)
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=28, pady=(26, 2))
+        ctk.CTkLabel(header, text="◆", text_color=ACCENT,
+                     font=ctk.CTkFont(FONT, 26)).pack(side="left")
+        ctk.CTkLabel(header, text=" JetMCP Bridge", text_color=TEXT,
+                     font=ctk.CTkFont(FONT, 26, "bold")).pack(side="left")
+        ctk.CTkLabel(self, text="一键把 JetBrains IDE 的 MCP 安全暴露给远程 AI 客户端",
+                     text_color=MUTED, font=ctk.CTkFont(FONT, 13),
+                     anchor="w").pack(fill="x", padx=28)
 
-        info = tk.Frame(self, bg=CARD, highlightbackground=CARD_BORDER,
-                        highlightthickness=1)
-        info.pack(fill="x", padx=24, pady=(16, 10))
-        self.dot = tk.Label(info, text="●", fg=AMBER, bg=CARD, font=(FONT, 12))
-        self.dot.pack(side="left", padx=(14, 6), pady=10)
-        self.host_label = tk.Label(info, text="Tailscale IP: 检测中…", fg=TEXT,
-                                   bg=CARD, font=(FONT, 10))
-        self.host_label.pack(side="left", pady=10)
-        self.state_label = tk.Label(info, text="未启动", fg=MUTED, bg=CARD,
-                                    font=(FONT, 10))
-        self.state_label.pack(side="right", padx=14, pady=10)
+        status = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14,
+                              border_width=1, border_color=BORDER)
+        status.pack(fill="x", padx=28, pady=(18, 12))
+        self.dot = ctk.CTkLabel(status, text="●", text_color=AMBER,
+                                font=ctk.CTkFont(FONT, 16))
+        self.dot.pack(side="left", padx=(18, 8), pady=14)
+        self.host_label = ctk.CTkLabel(status, text="Tailscale IP: 检测中…",
+                                       text_color=TEXT, font=ctk.CTkFont(FONT, 13))
+        self.host_label.pack(side="left", pady=14)
+        self.state_label = ctk.CTkLabel(status, text="未启动", text_color=MUTED,
+                                        font=ctk.CTkFont(FONT, 13, "bold"))
+        self.state_label.pack(side="right", padx=18, pady=14)
 
-        card = tk.Frame(self, bg=CARD, highlightbackground=CARD_BORDER,
-                        highlightthickness=1)
-        card.pack(fill="both", expand=True, padx=24, pady=4)
-        columns = ("ide", "ide_port", "proxy_port", "brave")
-        self.tree = ttk.Treeview(card, columns=columns, show="headings", height=6)
-        for col, title, width in [("ide", "IDE", 210), ("ide_port", "IDE 端口", 100),
-                                  ("proxy_port", "代理端口", 100),
-                                  ("brave", "Brave 模式", 100)]:
-            self.tree.heading(col, text=title)
-            self.tree.column(col, width=width, anchor="center")
-        self.tree.pack(fill="both", expand=True, padx=8, pady=8)
+        ctk.CTkLabel(self, text="检测到的 IDE（点击选中）", text_color=MUTED,
+                     font=ctk.CTkFont(FONT, 12, "bold"), anchor="w",
+                     ).pack(fill="x", padx=28, pady=(4, 6))
+        self.list_frame = ctk.CTkScrollableFrame(self, fg_color="transparent",
+                                                 height=190)
+        self.list_frame.pack(fill="both", expand=True, padx=28)
 
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=24, pady=(14, 6))
-        self.toggle_btn = ttk.Button(bar, text="启动代理", style="Accent.TButton",
-                                     command=self.toggle_proxy)
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=28, pady=(14, 6))
+        self.toggle_btn = ctk.CTkButton(
+            bar, text="启动代理", width=130, height=42, corner_radius=12,
+            fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color="#04211c",
+            font=ctk.CTkFont(FONT, 14, "bold"), command=self.toggle_proxy)
         self.toggle_btn.pack(side="left")
-        ttk.Button(bar, text="复制客户端配置", style="Ghost.TButton",
-                   command=self.copy_config).pack(side="left", padx=10)
-        ttk.Button(bar, text="打开连接卡", style="Ghost.TButton",
-                   command=self.open_card).pack(side="left")
-        ttk.Button(bar, text="重新检测", style="Ghost.TButton",
-                   command=self.refresh).pack(side="right")
+        for text, cmd in [("复制客户端配置", self.copy_config),
+                          ("打开连接卡", self.open_card)]:
+            ctk.CTkButton(bar, text=text, width=130, height=42, corner_radius=12,
+                          fg_color=CARD, hover_color=CARD_HOVER, text_color=TEXT,
+                          border_width=1, border_color=BORDER,
+                          font=ctk.CTkFont(FONT, 13), command=cmd,
+                          ).pack(side="left", padx=(10, 0))
+        ctk.CTkButton(bar, text="重新检测", width=100, height=42, corner_radius=12,
+                      fg_color="transparent", hover_color=CARD, text_color=MUTED,
+                      font=ctk.CTkFont(FONT, 13), command=self.refresh,
+                      ).pack(side="right")
 
-        self.status = ttk.Label(self, text="状态：准备就绪", style="Muted.TLabel")
-        self.status.pack(anchor="w", padx=24, pady=(2, 16))
+        self.status = ctk.CTkLabel(self, text="状态：准备就绪", text_color=MUTED,
+                                   font=ctk.CTkFont(FONT, 12), anchor="w")
+        self.status.pack(fill="x", padx=28, pady=(2, 20))
 
     def _set_state(self, text, color):
-        self.state_label.config(text=text, fg=color)
-        self.dot.config(fg=color)
+        self.state_label.configure(text=text, text_color=color)
+        self.dot.configure(text_color=color)
+
+    def _select(self, card):
+        for c in self.cards:
+            c.set_selected(c is card)
+        self.selected_card = card
 
     def refresh(self):
         self.host = tailscale_ip()
-        self.host_label.config(
+        self.host_label.configure(
             text=f"Tailscale IP: {self.host or '未检测到（请先连接 Tailscale）'}")
         self.channels = channel_map(detect_ides())
-        for row in self.tree.get_children():
-            self.tree.delete(row)
+        for card in self.cards:
+            card.destroy()
+        self.cards = []
+        self.selected_card = None
         for ch in self.channels:
-            self.tree.insert("", "end", values=(
-                f"{ch['product']} {ch['version']}", ch["ide_port"],
-                ch["proxy_port"], "开" if ch["brave_mode"] else "关"))
-        if not self.channels:
-            self.status.config(
-                text="状态：未检测到启用 MCP 的 IDE（设置 | AI | MCP 服务器）")
+            card = IdeCard(self.list_frame, ch, self._select)
+            card.pack(fill="x", pady=5)
+            self.cards.append(card)
+        if self.cards:
+            self._select(self.cards[0])
+        else:
+            ctk.CTkLabel(self.list_frame,
+                         text="未检测到启用 MCP 的 IDE\n请在 IDE 设置 | AI | MCP 服务器 中启用",
+                         text_color=MUTED, font=ctk.CTkFont(FONT, 13),
+                         ).pack(pady=30)
             self._set_state("无 IDE", AMBER)
 
     def auto_start(self):
@@ -153,36 +201,50 @@ class App(tk.Tk):
             self.toggle_proxy()
             if self.proxy and self.proxy.running:
                 write_connect_card(self.channels, self.host, token=self.token)
-                self.status.config(
+                self.status.configure(
                     text=self.status.cget("text") + "；连接卡已生成")
 
     def toggle_proxy(self):
         if self.proxy and self.proxy.running:
             self.proxy.stop()
             self.proxy = None
-            self.toggle_btn.config(text="启动代理")
-            self.status.config(text="状态：已停止")
+            self.toggle_btn.configure(text="启动代理")
+            self.status.configure(text="状态：已停止")
             self._set_state("已停止", AMBER)
             return
         if not self.host:
-            messagebox.showwarning("JetMCP Bridge",
-                                   "未检测到 Tailscale IP，请先连接 Tailscale。")
+            self._warn("未检测到 Tailscale IP，请先连接 Tailscale。")
             return
         if not self.channels:
-            messagebox.showwarning("JetMCP Bridge", "未检测到启用 MCP 的 IDE。")
+            self._warn("未检测到启用 MCP 的 IDE。")
             return
         self.proxy = ProxyChannels(self.host, self.channels, token=self.token)
         try:
             self.proxy.start()
         except OSError as e:
-            messagebox.showerror("JetMCP Bridge", f"代理启动失败：{e}")
+            self._warn(f"代理启动失败：{e}")
             self.proxy = None
-            self._set_state("启动失败", "#f87171")
+            self._set_state("启动失败", RED)
             return
-        self.toggle_btn.config(text="停止代理")
+        self.toggle_btn.configure(text="停止代理")
         ports = ", ".join(str(c["proxy_port"]) for c in self.channels)
-        self.status.config(text=f"状态：运行中（代理端口 {ports}）")
+        self.status.configure(text=f"状态：运行中（代理端口 {ports}）")
         self._set_state("运行中", GREEN)
+
+    def _warn(self, message):
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("JetMCP Bridge")
+        dialog.geometry("420x170")
+        dialog.configure(fg_color=BG)
+        dialog.transient(self)
+        dialog.grab_set()
+        ctk.CTkLabel(dialog, text=message, text_color=TEXT, wraplength=360,
+                     font=ctk.CTkFont(FONT, 13)).pack(padx=24, pady=(26, 16))
+        ctk.CTkButton(dialog, text="知道了", width=110, height=38,
+                      corner_radius=10, fg_color=ACCENT,
+                      hover_color=ACCENT_HOVER, text_color="#04211c",
+                      font=ctk.CTkFont(FONT, 13, "bold"),
+                      command=dialog.destroy).pack()
 
     def open_card(self):
         card = Path(__file__).resolve().parent / "connect-card.md"
@@ -196,16 +258,14 @@ class App(tk.Tk):
             subprocess.run(["xdg-open", str(card)], check=False)
 
     def copy_config(self):
-        selection = self.tree.selection()
-        if not selection:
-            messagebox.showinfo("JetMCP Bridge", "先在列表里选中一个 IDE。")
+        if not self.selected_card:
+            self._warn("先选中一个 IDE 卡片。")
             return
-        index = self.tree.index(selection[0])
-        config = client_config(self.channels[index],
+        config = client_config(self.selected_card.channel,
                                self.host or "<tailscale-ip>", token=self.token)
         self.clipboard_clear()
         self.clipboard_append(json.dumps(config, indent=2))
-        self.status.config(text="状态：客户端配置已复制到剪贴板")
+        self.status.configure(text="状态：客户端配置已复制到剪贴板")
 
 
 if __name__ == "__main__":
