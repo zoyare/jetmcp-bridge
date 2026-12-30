@@ -21,7 +21,7 @@ except ImportError:  # pragma: no cover
 
 from bridge import (add_manual_channel, channel_map, client_config,
                     detect_ides, load_manual_channels, load_or_create_token,
-                    load_whitelist, reset_token, save_whitelist,
+                    app_dir, load_whitelist, reset_token, save_whitelist,
                     tailscale_ip, vscode_config, write_connect_card)
 from proxy import ProxyChannels
 
@@ -449,7 +449,7 @@ class App(ctk.CTk):
                       command=dialog.destroy).pack()
 
     def open_card(self):
-        card = Path(__file__).resolve().parent / "connect-card.md"
+        card = app_dir() / "connect-card.md"
         if not card.is_file() and self.host and self.channels:
             write_connect_card(self.channels, self.host, token=self.token)
         if sys.platform == "win32":

@@ -99,9 +99,20 @@ def channel_map(ides: list[dict]) -> list[dict]:
 TOKEN_HEADER = "X-Bridge-Token"
 
 
+def app_dir() -> Path:
+    """Persistent data dir (token/card/configs).
+
+    Must NOT be the script dir: PyInstaller onefile runs from a temp
+    folder, so a token stored there changes on every launch.
+    """
+    path = Path.home() / ".jetmcp-bridge"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def load_or_create_token(path: Path | None = None) -> str:
     """Persistent per-install token; created once, reused afterwards."""
-    path = path or Path(__file__).resolve().parent / ".bridge-token"
+    path = path or app_dir() / ".bridge-token"
     if path.is_file():
         token = path.read_text(encoding="utf-8").strip()
         if token:
@@ -150,7 +161,7 @@ if __name__ == "__main__":
 
 def write_connect_card(channels, host, path=None, token=""):
     """Write a connect-card.md other AIs can read to join automatically."""
-    path = Path(path) if path else Path(__file__).resolve().parent / "connect-card.md"
+    path = Path(path) if path else app_dir() / "connect-card.md"
     servers = {}
     for ch in channels:
         servers[ch["product"].lower()] = client_config(ch, host, ch.get("project_path", ""), token)
@@ -198,7 +209,7 @@ def vscode_config(channel: dict, host: str, project_path: str = "",
 
 
 def reset_token(path: Path | None = None) -> str:
-    path = path or Path(__file__).resolve().parent / ".bridge-token"
+    path = path or app_dir() / ".bridge-token"
     token = secrets.token_urlsafe(24)
     path.write_text(token + "\n", encoding="utf-8")
     try:
@@ -209,7 +220,7 @@ def reset_token(path: Path | None = None) -> str:
 
 
 def manual_channels_path() -> Path:
-    return Path(__file__).resolve().parent / "manual-channels.json"
+    return app_dir() / "manual-channels.json"
 
 
 def load_manual_channels(path: Path | None = None) -> list[dict]:
@@ -247,7 +258,7 @@ def add_manual_channel(name: str, port: int, path: Path | None = None) -> list[d
 
 
 def load_whitelist(path: Path | None = None) -> list[str]:
-    path = path or Path(__file__).resolve().parent / "whitelist.txt"
+    path = path or app_dir() / "whitelist.txt"
     if not path.is_file():
         return []
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
@@ -255,5 +266,5 @@ def load_whitelist(path: Path | None = None) -> list[str]:
 
 
 def save_whitelist(ips: list[str], path: Path | None = None) -> None:
-    path = path or Path(__file__).resolve().parent / "whitelist.txt"
+    path = path or app_dir() / "whitelist.txt"
     path.write_text("\n".join(ips) + ("\n" if ips else ""), encoding="utf-8")
