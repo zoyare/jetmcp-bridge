@@ -138,8 +138,6 @@ class App(ctk.CTk):
                                tags="grad")
         banner.bind("<Configure>", draw_gradient)
 
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=28, pady=(2, 2))
 
         status = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14,
                               border_width=1, border_color=BORDER)
