@@ -64,3 +64,11 @@ def test_token_persistent(tmp_path):
 def test_client_config_includes_token():
     config = client_config({"proxy_port": 1}, "100.1.2.3", token="secret")
     assert config["headers"]["X-Bridge-Token"] == "secret"
+
+
+def test_instance_lock_single():
+    import gui
+    first = gui.acquire_instance_lock(port=64599)
+    assert first is not None
+    assert gui.acquire_instance_lock(port=64599) is None
+    first.close()

@@ -71,6 +71,10 @@ class _ExclusiveServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+class PortInUseError(OSError):
+    """Raised with the conflicting port so the UI can explain it."""
+
+
 class ProxyChannels:
     """One listen socket per IDE channel; start/stop as a group."""
 
@@ -82,11 +86,20 @@ class ProxyChannels:
         self.running = False
 
     def start(self):
-        for ch in self.channels:
-            server = _ExclusiveServer((self.host, ch["proxy_port"]),
-                                      _make_handler(ch["ide_port"], self.token))
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            self.servers.append(server)
+        try:
+            for ch in self.channels:
+                try:
+                    server = _ExclusiveServer((self.host, ch["proxy_port"]),
+                                              _make_handler(ch["ide_port"], self.token))
+                except OSError as e:
+                    raise PortInUseError(
+                        f"端口 {ch['proxy_port']} 已被占用，可能已有 JetMCP Bridge "
+                        f"或旧代理在运行。关掉重复的窗口后重试。") from e
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                self.servers.append(server)
+        except BaseException:
+            self.stop()
+            raise
         self.running = True
 
     def stop(self):

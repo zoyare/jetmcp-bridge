@@ -4,6 +4,10 @@ Shows detected JetBrains IDEs, starts/stops the MCP proxy channels,
 and copies a ready-to-paste client config for the selected IDE.
 """
 import json
+import os
+import socket
+import subprocess
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -11,6 +15,17 @@ from tkinter import messagebox, ttk
 from bridge import (channel_map, client_config, detect_ides,
                     load_or_create_token, tailscale_ip, write_connect_card)
 from proxy import ProxyChannels
+
+
+def acquire_instance_lock(port=64499):
+    """Single GUI instance: second launch exits quietly (returns None)."""
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", port))
+        sock.listen(1)
+        return sock
+    except OSError:
+        return None
 
 
 class App(tk.Tk):
@@ -44,6 +59,7 @@ class App(tk.Tk):
         self.toggle_btn = ttk.Button(bar, text="启动代理", command=self.toggle_proxy)
         self.toggle_btn.pack(side="left", padx=8)
         ttk.Button(bar, text="复制客户端配置", command=self.copy_config).pack(side="left")
+        ttk.Button(bar, text="打开连接卡", command=self.open_card).pack(side="left", padx=8)
 
         self.status = ttk.Label(self, text="状态：未启动", foreground="#666")
         self.status.pack(anchor="w", padx=16, pady=(4, 12))
@@ -91,12 +107,25 @@ class App(tk.Tk):
         try:
             self.proxy.start()
         except OSError as e:
-            messagebox.showerror("JetMCP Bridge", f"代理启动失败：{e}\n可能已有实例在运行。")
+            messagebox.showerror("JetMCP Bridge", f"代理启动失败：{e}")
             self.proxy = None
             return
         self.toggle_btn.config(text="停止代理")
         ports = ", ".join(str(c["proxy_port"]) for c in self.channels)
         self.status.config(text=f"状态：运行中（代理端口 {ports}）")
+
+    def open_card(self):
+        from pathlib import Path
+        card = Path(__file__).resolve().parent / "connect-card.md"
+        if not card.is_file() and self.host and self.channels:
+            write_connect_card(self.channels, self.host,
+                               token=load_or_create_token())
+        if sys.platform == "win32":
+            os.startfile(card)  # noqa: S606 - user-clicked local file
+        elif sys.platform == "darwin":
+            subprocess.run(["open", str(card)], check=False)
+        else:
+            subprocess.run(["xdg-open", str(card)], check=False)
 
     def copy_config(self):
         selection = self.tree.selection()
@@ -111,4 +140,8 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
+    _lock = acquire_instance_lock()
+    if _lock is None:
+        print("JetMCP Bridge 已在运行，重复启动已忽略。")
+        sys.exit(0)
     App().mainloop()
