@@ -98,8 +98,8 @@ class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("JetMCP Bridge")
-        self.geometry("680x600")
-        self.minsize(600, 500)
+        self.geometry("680x560")
+        self.minsize(600, 520)
         self.configure(fg_color=BG)
         self.proxy = None
         self.channels = []
@@ -158,8 +158,8 @@ class App(ctk.CTk):
                      font=ctk.CTkFont(FONT, 12, "bold"), anchor="w",
                      ).pack(fill="x", padx=28, pady=(4, 6))
         self.list_frame = ctk.CTkScrollableFrame(self, fg_color="transparent",
-                                                 height=190)
-        self.list_frame.pack(fill="both", expand=True, padx=28)
+                                                 height=176)
+        self.list_frame.pack(fill="x", padx=28)
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", padx=28, pady=(14, 6))
